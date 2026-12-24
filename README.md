@@ -42,6 +42,7 @@ roaming freely.
 | H | Help |
 | P | Pause |
 | R | Respawn in town |
+| N (title / pause / completion) | New journey — clears the save and restarts |
 
 The HUD always shows your current objective and progress, a minimap with
 landmarks, your position and a dotted route to the objective, health and
@@ -56,7 +57,10 @@ Canvas 2D and all sound is synthesized with WebAudio.
 - serve it locally: `python3 -m http.server --directory game 8000`, then
   visit the local address it prints.
 
-Progress is saved to `localStorage` automatically.
+Progress is saved to `localStorage` automatically. The title screen offers
+Continue when a save exists, plus a New journey button (or the N key) that
+clears the save and restarts. The canvas scales to fit any window while
+keeping its 16:9 aspect ratio.
 
 ## Layout
 
