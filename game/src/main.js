@@ -206,6 +206,30 @@ function nextHerb() {
   const h = herbs.find(h => !h.taken);
   return h ? [h.x, h.y] : [1148, 1246];
 }
+function hasProgress() {
+  return G.stage > 0 || G.herbsGot > 0 || G.stonesGot > 0 || G.kills > 0;
+}
+// Title / completion buttons. With a save in progress the title offers
+// Continue plus New journey (which clears the save); a fresh player only
+// sees Begin. The completion screen likewise offers roaming or restarting.
+function titleButtons() {
+  if (!hasProgress()) {
+    return [{ id: 'begin', x: VW / 2 - 190, y: 500, w: 380, h: 54, label: '▶  Begin the journey  (Enter)' }];
+  }
+  return [
+    { id: 'continue', x: VW / 2 - 395, y: 500, w: 380, h: 54, label: G.stage >= 6 ? '▶  Continue roaming  (Enter)' : '▶  Continue the journey  (Enter)' },
+    { id: 'new', x: VW / 2 + 15, y: 500, w: 380, h: 54, label: '↺  New journey — clears save  (N)' },
+  ];
+}
+function doneButtons() {
+  return [
+    { id: 'roam', x: VW / 2 - 395, y: 486, w: 380, h: 54, label: '▶  Keep roaming  (Enter)' },
+    { id: 'new', x: VW / 2 + 15, y: 486, w: 380, h: 54, label: '↺  New journey — clears save  (N)' },
+  ];
+}
+function hitButton(buttons) {
+  return buttons.find(b => mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h);
+}
 function questProgress() {
   if (G.stage === 1) return `Herbs ${G.herbsGot} / 5`;
   if (G.stage === 3) return 'Letter sealed · bandits on the east road';
@@ -252,24 +276,38 @@ window.addEventListener('keydown', e => {
   handleKey(e.code);
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
-cv.addEventListener('mousemove', e => {
+function updateMouse(e) {
+  // The canvas is CSS-scaled to fit the window; map client coordinates
+  // back into the fixed 1280x720 game space.
   const r = cv.getBoundingClientRect();
   mouse.x = (e.clientX - r.left) * VW / r.width;
   mouse.y = (e.clientY - r.top) * VH / r.height;
-});
+}
+cv.addEventListener('mousemove', updateMouse);
 cv.addEventListener('mousedown', e => {
-  audio(); mouse.down = true;
-  if (G.mode === 'title') { startGame(); return; }
+  audio(); mouse.down = true; updateMouse(e);
+  if (G.mode === 'title') {
+    const b = hitButton(titleButtons());
+    if (b && b.id === 'new') newGame(); else startGame();
+    return;
+  }
   if (G.mode === 'dialogue') { advanceDialogue(); return; }
-  if (G.mode === 'done') { G.mode = 'play'; return; }
+  if (G.mode === 'done') {
+    const b = hitButton(doneButtons());
+    if (b && b.id === 'new') newGame(); else G.mode = 'play';
+    return;
+  }
   if (G.mode === 'play') trySlash();
 });
 window.addEventListener('mouseup', () => { mouse.down = false; });
 
 function handleKey(code) {
   if (G.mode === 'title' && (code === 'Enter' || code === 'Space')) { startGame(); return; }
+  if (G.mode === 'title' && code === 'KeyN' && hasProgress()) { newGame(); return; }
   if (G.mode === 'dialogue' && (code === 'KeyE' || code === 'Enter' || code === 'Space')) { advanceDialogue(); return; }
+  if (G.mode === 'done' && code === 'KeyN') { newGame(); return; }
   if (G.mode === 'done' && (code === 'Enter' || code === 'Space' || code === 'KeyE')) { G.mode = 'play'; return; }
+  if (G.mode === 'pause' && code === 'KeyN') { newGame(); return; }
   if (code === 'KeyM') { G.mode = G.mode === 'map' ? 'play' : (G.mode === 'play' ? 'map' : G.mode); return; }
   if (code === 'KeyH') { G.mode = G.mode === 'help' ? 'play' : (G.mode === 'play' ? 'help' : G.mode); return; }
   if (code === 'KeyP' || code === 'Escape') {
@@ -288,7 +326,35 @@ function handleKey(code) {
 function startGame() {
   G.mode = 'play';
   if (!G.startAt) G.startAt = performance.now();
+  // The banner names the chapter the save is actually on, so a returning
+  // (or finished) player is not greeted with Chapter I again.
+  showBanner(QUESTS[G.stage].title);
+  saveGame();
+}
+
+// Clear the save and restart from the beginning: quest, collectibles,
+// enemies, player and horse all return to their opening state.
+function newGame() {
+  try { localStorage.removeItem('nine-rivers-save'); } catch (e) { /* storage unavailable */ }
+  G.stage = 0; G.herbsGot = 0; G.stonesGot = 0; G.kills = 0;
+  G.dialogue = null; G.toast = ''; G.toastT = 0; G.hint = ''; G.hintT = 0;
+  G.startAt = performance.now(); G.elapsed = 0;
+  herbs.forEach(h => { h.taken = false; });
+  stones.forEach(s => { s.taken = false; });
+  enemies.forEach(e => {
+    e.x = e.homeX; e.y = e.homeY; e.hp = e.maxHp;
+    e.dead = false; e.respawnT = 0; e.atkCd = 0; e.hurtT = 0;
+  });
+  player.x = 1100; player.y = 1380; player.vx = 0; player.vy = 0;
+  player.face = -Math.PI / 2; player.hp = player.maxHp; player.stamina = 100;
+  player.slashT = 0; player.slashCd = 0; player.rollT = 0; player.rollCd = 0;
+  player.hurtT = 0; player.mounted = false;
+  horse.x = 830; horse.y = 1830; horse.face = 0.4;
+  G.cam.x = clamp(player.x, VW / 2 - 60, WORLD.w - VW / 2 + 60);
+  G.cam.y = clamp(player.y, VH / 2 - 60, WORLD.h - VH / 2 + 60);
+  G.mode = 'play';
   showBanner('Chapter I · River Lanterns');
+  showHint('A new journey begins. Talk to Old Ferryman Lu in Reedmarket Town.');
   saveGame();
 }
 
@@ -1651,14 +1717,22 @@ function drawTitle() {
     'knows the road is open again.',
   ];
   lines.forEach((l, i) => text(l, VW / 2, 256 + i * 30, 20, '#efe6cf', 'center'));
-  text('WASD move · Shift sprint · Click/J slash · Space dodge roll', VW / 2, 432, 17, '#a9d6a5', 'center', true);
-  text('E talk · F ride your horse · M big map · H help · P pause', VW / 2, 460, 17, '#a9d6a5', 'center', true);
+  text('WASD move · Shift sprint · Click/J slash · Space dodge roll', VW / 2, 424, 17, '#a9d6a5', 'center', true);
+  text('E talk · F ride your horse · M big map · H help · P pause', VW / 2, 450, 17, '#a9d6a5', 'center', true);
+  if (hasProgress()) {
+    const status = G.stage >= 6
+      ? `Journey complete · Spirit stones ${G.stonesGot} / 12 · the valley is yours to roam`
+      : `Saved journey · ${QUESTS[G.stage].title} · Spirit stones ${G.stonesGot} / 12`;
+    text(status, VW / 2, 480, 16, '#f5c542', 'center', true);
+  }
   const pulse = 0.75 + Math.sin(G.time * 3.4) * 0.25;
-  ctx.fillStyle = `rgba(146,43,33,${pulse})`;
-  rrPath(VW / 2 - 190, 492, 380, 58, 14); ctx.fill();
-  ctx.strokeStyle = '#f5c542'; ctx.lineWidth = 2.5;
-  rrPath(VW / 2 - 190, 492, 380, 58, 14); ctx.stroke();
-  text('▶  Begin the journey  (Enter)', VW / 2, 522, 24, '#ffffff', 'center', true);
+  titleButtons().forEach((b, i) => {
+    ctx.fillStyle = i === 0 ? `rgba(146,43,33,${pulse})` : 'rgba(46,74,58,0.92)';
+    rrPath(b.x, b.y, b.w, b.h, 14); ctx.fill();
+    ctx.strokeStyle = '#f5c542'; ctx.lineWidth = 2.5;
+    rrPath(b.x, b.y, b.w, b.h, 14); ctx.stroke();
+    text(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1, 21, '#ffffff', 'center', true);
+  });
 }
 
 function drawDialogue() {
@@ -1699,7 +1773,7 @@ function drawHelp() {
     ['F', 'Mount / dismount Chestnut the horse'],
     ['M', 'Big map with landmarks and route'],
     ['H / P', 'This handbook / pause'],
-    ['R', 'Wake up in Reedmarket Town'],
+    ['R / N', 'Wake in Reedmarket Town / new journey (clears save)'],
   ];
   rows.forEach(([k, v], i) => {
     text(k, VW / 2 - 310, 172 + i * 42, 19, '#f5c542', 'left', true);
@@ -1715,7 +1789,8 @@ function drawPause() {
   panel(VW / 2 - 250, VH / 2 - 110, 500, 220, 0.92);
   text('Resting by the road', VW / 2, VH / 2 - 52, 34, '#f5c542', 'center', true);
   text('P or Esc to continue · H for the handbook', VW / 2, VH / 2 + 2, 18, '#f7efdb', 'center');
-  text(QUESTS[G.stage].obj, VW / 2, VH / 2 + 44, 16, '#a9d6a5', 'center');
+  text(QUESTS[G.stage].obj, VW / 2, VH / 2 + 40, 16, '#a9d6a5', 'center');
+  text('N — new journey (clears your save)', VW / 2, VH / 2 + 76, 15, '#f5c542', 'center', true);
 }
 
 function drawDone() {
@@ -1738,7 +1813,13 @@ function drawDone() {
     text(k, VW / 2 - 250, 292 + i * 48, 21, '#a9d6a5', 'left', true);
     text(v, VW / 2 + 250, 292 + i * 48, 21, '#f7efdb', 'right', true);
   });
-  text('Press Enter to keep roaming the valley freely.', VW / 2, 518, 18, '#f5c542', 'center', true);
+  doneButtons().forEach((b, i) => {
+    ctx.fillStyle = i === 0 ? 'rgba(146,43,33,0.92)' : 'rgba(46,74,58,0.92)';
+    rrPath(b.x, b.y, b.w, b.h, 14); ctx.fill();
+    ctx.strokeStyle = '#f5c542'; ctx.lineWidth = 2.5;
+    rrPath(b.x, b.y, b.w, b.h, 14); ctx.stroke();
+    text(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1, 21, '#ffffff', 'center', true);
+  });
 }
 
 // ------------------------------------------------------------------ shot scenes
@@ -1751,7 +1832,8 @@ function setupShot(n) {
   G.stonesGot = 4;
   stones.slice(0, 4).forEach(s => { s.taken = true; });
   if (n === 1) {
-    G.mode = 'title'; G.stage = 0;
+    G.mode = 'title'; G.stage = 0; G.herbsGot = 0; G.stonesGot = 0; G.kills = 0;
+    stones.forEach(s => { s.taken = false; });
     player.x = 1100; player.y = 1400; player.face = -1.2;
     horse.x = 862; horse.y = 1342; horse.face = 0.2;
   } else if (n === 2) {
@@ -1810,4 +1892,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Exposed for headless play-tests.
-window.__game = { G, player, horse, enemies, herbs, stones, npcs, QUESTS, blocked, inRiver, onBridge };
+window.__game = { G, player, horse, enemies, herbs, stones, npcs, QUESTS, blocked, inRiver, onBridge, startGame, newGame, hasProgress, titleButtons, doneButtons };
