@@ -191,6 +191,8 @@ const G = {
   hint: '', hintT: 0,
   shake: 0, dayT: 0.32,
   shot: 0,
+  confirmNewUntil: 0,   // timestamp; a second N/click before this clears the save
+  helpReturn: 'play',   // where closing the handbook returns to (play|pause)
 };
 
 const QUESTS = [
@@ -218,18 +220,27 @@ function titleButtons() {
   }
   return [
     { id: 'continue', x: VW / 2 - 395, y: 500, w: 380, h: 54, label: G.stage >= 6 ? '▶  Continue roaming  (Enter)' : '▶  Continue the journey  (Enter)' },
-    { id: 'new', x: VW / 2 + 15, y: 500, w: 380, h: 54, label: '↺  New journey — clears save  (N)' },
+    { id: 'new', x: VW / 2 + 15, y: 500, w: 380, h: 54, label: confirmPending() ? '⚠  Confirm clear save?  (N again)' : '↺  New journey — clears save  (N)' },
   ];
 }
 function doneButtons() {
   return [
     { id: 'roam', x: VW / 2 - 395, y: 486, w: 380, h: 54, label: '▶  Keep roaming  (Enter)' },
-    { id: 'new', x: VW / 2 + 15, y: 486, w: 380, h: 54, label: '↺  New journey — clears save  (N)' },
+    { id: 'new', x: VW / 2 + 15, y: 486, w: 380, h: 54, label: confirmPending() ? '⚠  Confirm clear save?  (N again)' : '↺  New journey — clears save  (N)' },
   ];
 }
 function hitButton(buttons) {
   return buttons.find(b => mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h);
 }
+// Clearing the save takes two deliberate presses: the first N / New journey
+// click only arms confirmation for 3 seconds, the second actually clears.
+// Timeout, Esc/P, or choosing anything else cancels.
+function confirmPending() { return performance.now() < G.confirmNewUntil; }
+function requestNewGame() {
+  if (confirmPending()) { G.confirmNewUntil = 0; newGame(); }
+  else G.confirmNewUntil = performance.now() + 3000;
+}
+function cancelConfirm() { G.confirmNewUntil = 0; }
 function questProgress() {
   if (G.stage === 1) return `Herbs ${G.herbsGot} / 5`;
   if (G.stage === 3) return 'Letter sealed · bandits on the east road';
@@ -288,13 +299,17 @@ cv.addEventListener('mousedown', e => {
   audio(); mouse.down = true; updateMouse(e);
   if (G.mode === 'title') {
     const b = hitButton(titleButtons());
-    if (b && b.id === 'new') newGame(); else startGame();
+    if (!b) { cancelConfirm(); return; }  // blank clicks do nothing
+    if (b.id === 'new') requestNewGame();
+    else { cancelConfirm(); startGame(); }
     return;
   }
   if (G.mode === 'dialogue') { advanceDialogue(); return; }
   if (G.mode === 'done') {
     const b = hitButton(doneButtons());
-    if (b && b.id === 'new') newGame(); else G.mode = 'play';
+    if (!b) { cancelConfirm(); return; }  // blank clicks do nothing
+    if (b.id === 'new') requestNewGame();
+    else { cancelConfirm(); G.mode = 'play'; }
     return;
   }
   if (G.mode === 'play') trySlash();
@@ -302,17 +317,24 @@ cv.addEventListener('mousedown', e => {
 window.addEventListener('mouseup', () => { mouse.down = false; });
 
 function handleKey(code) {
-  if (G.mode === 'title' && (code === 'Enter' || code === 'Space')) { startGame(); return; }
-  if (G.mode === 'title' && code === 'KeyN' && hasProgress()) { newGame(); return; }
+  if (G.mode === 'title' && (code === 'Enter' || code === 'Space')) { cancelConfirm(); startGame(); return; }
+  if (G.mode === 'title' && code === 'KeyN' && hasProgress()) { requestNewGame(); return; }
   if (G.mode === 'dialogue' && (code === 'KeyE' || code === 'Enter' || code === 'Space')) { advanceDialogue(); return; }
-  if (G.mode === 'done' && code === 'KeyN') { newGame(); return; }
-  if (G.mode === 'done' && (code === 'Enter' || code === 'Space' || code === 'KeyE')) { G.mode = 'play'; return; }
-  if (G.mode === 'pause' && code === 'KeyN') { newGame(); return; }
+  if (G.mode === 'done' && code === 'KeyN') { requestNewGame(); return; }
+  if (G.mode === 'done' && (code === 'Enter' || code === 'Space' || code === 'KeyE')) { cancelConfirm(); G.mode = 'play'; return; }
+  if (G.mode === 'pause' && code === 'KeyN') { requestNewGame(); return; }
+  if ((G.mode === 'title' || G.mode === 'done') && code === 'Escape') { cancelConfirm(); return; }
   if (code === 'KeyM') { G.mode = G.mode === 'map' ? 'play' : (G.mode === 'play' ? 'map' : G.mode); return; }
-  if (code === 'KeyH') { G.mode = G.mode === 'help' ? 'play' : (G.mode === 'play' ? 'help' : G.mode); return; }
+  if (code === 'KeyH') {
+    if (G.mode === 'help') G.mode = G.helpReturn;
+    else if (G.mode === 'play' || G.mode === 'pause') { cancelConfirm(); G.helpReturn = G.mode; G.mode = 'help'; }
+    return;
+  }
   if (code === 'KeyP' || code === 'Escape') {
+    cancelConfirm();
     if (G.mode === 'play') G.mode = 'pause';
-    else if (G.mode === 'pause' || G.mode === 'map' || G.mode === 'help') G.mode = 'play';
+    else if (G.mode === 'help') G.mode = G.helpReturn;
+    else if (G.mode === 'pause' || G.mode === 'map') G.mode = 'play';
     return;
   }
   if (G.mode !== 'play') return;
@@ -324,6 +346,7 @@ function handleKey(code) {
 }
 
 function startGame() {
+  cancelConfirm();
   G.mode = 'play';
   if (!G.startAt) G.startAt = performance.now();
   // The banner names the chapter the save is actually on, so a returning
@@ -335,6 +358,7 @@ function startGame() {
 // Clear the save and restart from the beginning: quest, collectibles,
 // enemies, player and horse all return to their opening state.
 function newGame() {
+  cancelConfirm();
   try { localStorage.removeItem('nine-rivers-save'); } catch (e) { /* storage unavailable */ }
   G.stage = 0; G.herbsGot = 0; G.stonesGot = 0; G.kills = 0;
   G.dialogue = null; G.toast = ''; G.toastT = 0; G.hint = ''; G.hintT = 0;
@@ -1727,7 +1751,7 @@ function drawTitle() {
   }
   const pulse = 0.75 + Math.sin(G.time * 3.4) * 0.25;
   titleButtons().forEach((b, i) => {
-    ctx.fillStyle = i === 0 ? `rgba(146,43,33,${pulse})` : 'rgba(46,74,58,0.92)';
+    ctx.fillStyle = b.id === 'new' && confirmPending() ? 'rgba(146,43,33,0.95)' : i === 0 ? `rgba(146,43,33,${pulse})` : 'rgba(46,74,58,0.92)';
     rrPath(b.x, b.y, b.w, b.h, 14); ctx.fill();
     ctx.strokeStyle = '#f5c542'; ctx.lineWidth = 2.5;
     rrPath(b.x, b.y, b.w, b.h, 14); ctx.stroke();
@@ -1790,7 +1814,7 @@ function drawPause() {
   text('Resting by the road', VW / 2, VH / 2 - 52, 34, '#f5c542', 'center', true);
   text('P or Esc to continue · H for the handbook', VW / 2, VH / 2 + 2, 18, '#f7efdb', 'center');
   text(QUESTS[G.stage].obj, VW / 2, VH / 2 + 40, 16, '#a9d6a5', 'center');
-  text('N — new journey (clears your save)', VW / 2, VH / 2 + 76, 15, '#f5c542', 'center', true);
+  text(confirmPending() ? '⚠ Press N again within 3s to confirm clearing your save (Esc cancels)' : 'N — new journey (clears your save, asks to confirm)', VW / 2, VH / 2 + 76, 15, confirmPending() ? '#ff9d8a' : '#f5c542', 'center', true);
 }
 
 function drawDone() {
@@ -1814,7 +1838,7 @@ function drawDone() {
     text(v, VW / 2 + 250, 292 + i * 48, 21, '#f7efdb', 'right', true);
   });
   doneButtons().forEach((b, i) => {
-    ctx.fillStyle = i === 0 ? 'rgba(146,43,33,0.92)' : 'rgba(46,74,58,0.92)';
+    ctx.fillStyle = b.id === 'new' && confirmPending() ? 'rgba(146,43,33,0.95)' : i === 0 ? 'rgba(146,43,33,0.92)' : 'rgba(46,74,58,0.92)';
     rrPath(b.x, b.y, b.w, b.h, 14); ctx.fill();
     ctx.strokeStyle = '#f5c542'; ctx.lineWidth = 2.5;
     rrPath(b.x, b.y, b.w, b.h, 14); ctx.stroke();
@@ -1892,4 +1916,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Exposed for headless play-tests.
-window.__game = { G, player, horse, enemies, herbs, stones, npcs, QUESTS, blocked, inRiver, onBridge, startGame, newGame, hasProgress, titleButtons, doneButtons };
+window.__game = { G, player, horse, enemies, herbs, stones, npcs, QUESTS, blocked, inRiver, onBridge, startGame, newGame, requestNewGame, confirmPending, hasProgress, titleButtons, doneButtons };
